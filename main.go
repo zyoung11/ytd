@@ -18,6 +18,7 @@ import (
 	"github.com/charmbracelet/bubbles/list"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/schollz/progressbar/v3"
 	winfilepicker "github.com/zyoung11/GO-WinFilePicker"
 )
 
@@ -50,9 +51,9 @@ func (logger) Error(msg string) {
 var l logger
 
 type ytDlpInfo struct {
-	Title     string                `json:"title"`
-	Formats   []ytDlpFormat         `json:"formats"`
-	Subtitles map[string][]SubFmt   `json:"subtitles"`
+	Title     string              `json:"title"`
+	Formats   []ytDlpFormat       `json:"formats"`
+	Subtitles map[string][]SubFmt `json:"subtitles"`
 }
 
 type SubFmt struct {
@@ -62,16 +63,18 @@ type SubFmt struct {
 }
 
 type ytDlpFormat struct {
-	FormatID   string `json:"format_id"`
-	Ext        string `json:"ext"`
-	Resolution string `json:"resolution"`
-	FormatNote string `json:"format_note"`
-	VCodec     string `json:"vcodec"`
-	ACodec     string `json:"acodec"`
-	Width      int    `json:"width"`
-	Height     int    `json:"height"`
-	VBR        any    `json:"vbr"`
-	ABR        any    `json:"abr"`
+	FormatID       string `json:"format_id"`
+	Ext            string `json:"ext"`
+	Resolution     string `json:"resolution"`
+	FormatNote     string `json:"format_note"`
+	VCodec         string `json:"vcodec"`
+	ACodec         string `json:"acodec"`
+	Width          int    `json:"width"`
+	Height         int    `json:"height"`
+	VBR            any    `json:"vbr"`
+	ABR            any    `json:"abr"`
+	Filesize       any    `json:"filesize"`
+	FilesizeApprox any    `json:"filesize_approx"`
 }
 
 type ThumbInfo struct {
@@ -100,6 +103,8 @@ func aspectRatio(w, h int) string {
 }
 
 func main() {
+	os.Remove("nul")
+
 	info := []string{
 		"视频",
 		"字幕",
@@ -234,32 +239,18 @@ func downloadVideo(videoURL string) bool {
 	title := sanitizeTitle(info.Title)
 
 	videoFile := fmt.Sprintf("%s_video.%s", title, bestVideo.Ext)
-	l.Info("正在下载视频流: " + bestVideo.FormatID)
-	cmd := exec.Command(ytDlpPath,
-		"-f", bestVideo.FormatID,
-		"--output", videoFile,
-		"--no-warnings",
-		videoURL,
-	)
-	if out, err := cmd.CombinedOutput(); err != nil {
+	videoSize := getFileSize(bestVideo)
+	if err := downloadStream(ytDlpPath, bestVideo.FormatID, videoFile, videoSize, videoURL); err != nil {
 		l.Error("下载视频流失败: " + err.Error())
-		l.Info("命令输出: " + string(out))
 		return false
 	}
 
 	var audioFile string
 	if bestAudio != nil {
 		audioFile = fmt.Sprintf("%s_audio.%s", title, bestAudio.Ext)
-		l.Info("正在下载音频流: " + bestAudio.FormatID)
-		cmd := exec.Command(ytDlpPath,
-			"-f", bestAudio.FormatID,
-			"--output", audioFile,
-			"--no-warnings",
-			videoURL,
-		)
-		if out, err := cmd.CombinedOutput(); err != nil {
+		audioSize := getFileSize(bestAudio)
+		if err := downloadStream(ytDlpPath, bestAudio.FormatID, audioFile, audioSize, videoURL); err != nil {
 			l.Error("下载音频流失败: " + err.Error())
-			l.Info("命令输出: " + string(out))
 			return false
 		}
 	}
@@ -321,6 +312,50 @@ func getNumeric(v any) float64 {
 	return 0
 }
 
+func getFileSize(f *ytDlpFormat) int64 {
+	if f == nil {
+		return -1
+	}
+	switch v := f.Filesize.(type) {
+	case float64:
+		return int64(v)
+	}
+	switch v := f.FilesizeApprox.(type) {
+	case float64:
+		return int64(v)
+	}
+	return -1
+}
+
+func downloadStream(ytDlpPath, formatID, outputFile string, fileSize int64, videoURL string) error {
+	bar := progressbar.DefaultBytes(fileSize, "  "+formatID)
+	defer bar.Close()
+
+	cmd := exec.Command(ytDlpPath,
+		"-f", formatID,
+		"-o", "-",
+		"--no-warnings",
+		"--no-progress",
+		videoURL,
+	)
+
+	outFile, err := os.Create(outputFile)
+	if err != nil {
+		return fmt.Errorf("创建输出文件失败: %w", err)
+	}
+	defer outFile.Close()
+
+	var stderrBuf strings.Builder
+	cmd.Stdout = io.MultiWriter(outFile, bar)
+	cmd.Stderr = &stderrBuf
+
+	if err := cmd.Run(); err != nil {
+		os.Remove(outputFile)
+		return fmt.Errorf("%w\n%s", err, stderrBuf.String())
+	}
+	return nil
+}
+
 func getFFmpegPath() (string, error) {
 	path, err := exec.LookPath("ffmpeg")
 	if err != nil {
@@ -360,7 +395,6 @@ func mergeStreams(videoFile, audioFile, outputFile, container string) error {
 		return nil
 	}
 
-	// mp4: 三级降级策略
 	try := func(desc string, args []string) bool {
 		cmd := exec.Command(ffmpeg, args...)
 		if err := cmd.Run(); err == nil {
@@ -370,17 +404,14 @@ func mergeStreams(videoFile, audioFile, outputFile, container string) error {
 		return false
 	}
 
-	// 1. 直接复制 (视频copy + 音频copy)
 	if try("直接复制", buildArgs("copy", "copy")) {
 		return nil
 	}
 
-	// 2. 视频复制 + 音频转 AAC (处理音频格式不兼容)
 	if try("视频复制 + 音频 AAC", buildArgs("copy", "aac")) {
 		return nil
 	}
 
-	// 3. 视频 libx264 CRF 18 + 音频 AAC
 	l.Info("使用 libx264 CRF 18 重编码视频 + AAC 音频")
 	args := []string{"-i", videoFile}
 	if hasAudio {
