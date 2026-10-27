@@ -12,7 +12,7 @@ TUI 的 YouTube、B 站视频、字幕、封面下载工具
 
 ## 配置
 
-在 ytd.exe 同目录（或当前工作目录）放置 `config.json`：
+在 ytd.exe 同目录（或当前工作目录）放置 `config.json`，可参考仓库中的 `config.json.example`：
 
 ```json
 {
