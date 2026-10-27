@@ -1,6 +1,6 @@
 # ytd
 
-TUI 的 YouTube 视频、字幕、封面下载工具
+TUI 的 YouTube、B 站视频、字幕、封面下载工具
 
 ## 依赖
 
@@ -9,6 +9,18 @@ TUI 的 YouTube 视频、字幕、封面下载工具
 - 操作系统：Windows
 
 以上工具需安装在系统 PATH 中。
+
+## 配置
+
+在 ytd.exe 同目录（或当前工作目录）放置 `config.json`：
+
+```json
+{
+  "cookies_from_browser": "firefox:C:\\Users\\<用户名>\\AppData\\Roaming\\zen\\Profiles\\<配置目录>"
+}
+```
+
+`cookies_from_browser` 为 yt-dlp 的 `--cookies-from-browser` 参数值，仅在下载 B 站时使用，用于携带浏览器登录态。不需要 B 站下载时可留空或删除该文件。
 
 ## 安装
 
@@ -22,6 +34,7 @@ TUI 的 YouTube 视频、字幕、封面下载工具
 - 纯音频下载 - 选择码率，下载后转为 MP3
 - 字幕下载 - 选择语言，下载 srt 格式字幕
 - 封面下载 - 选择分辨率，下载视频封面
+- 支持 B 站视频 URL，自动携带 config.json 中配置的浏览器 cookies
 
 ## 使用
 
